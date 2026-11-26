@@ -28,22 +28,12 @@ if [[ "$mode" == ios ]]; then
   xcrun simctl boot "$sim"
   xcrun simctl bootstatus "$sim" -b
   xcrun simctl keychain "$sim" add-root-cert "$work/ca.der"
-  xcrun simctl openurl "$sim" "$(cat "$work/ready")"
-  opened=0
-  for ((i=0;i<150;i++)); do
-    if [[ -f "$report" ]]; then break; fi
-    if [[ $opened == 0 && -f "$work/second-tab" ]]; then
-      xcrun simctl openurl "$sim" "$(cat "$work/second-tab")"
-      opened=1
-    fi
-    sleep 1
-  done
-else
-  if [[ "$mode" == macos ]]; then sudo -n /usr/bin/safaridriver --enable; fi
-  python3 -m venv "$work/venv"
-  "$work/venv/bin/pip" -q install 'selenium>=4.27,<5'
-  "$work/venv/bin/python" "$here/drive.py" "$mode" "$work" "$report"
+  export IOS_SIM_UDID="$sim"
 fi
+if [[ "$(uname -s)" == Darwin ]]; then sudo -n /usr/bin/safaridriver --enable; fi
+python3 -m venv "$work/venv"
+"$work/venv/bin/pip" -q install 'selenium>=4.27,<5'
+"$work/venv/bin/python" "$here/drive.py" "$mode" "$work" "$report"
 if [[ -f "$report" ]]; then
   cat "$report"
   node -e 'const f=require("node:fs"); if(JSON.parse(f.readFileSync(process.argv[1])).outcome!=="pass") process.exitCode=2' "$report"

@@ -7,9 +7,13 @@ from selenium import webdriver
 from selenium.webdriver.remote.command import Command
 
 mode, work, report = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
-if mode == "macos":
+if mode in ("macos", "ios"):
     options = webdriver.SafariOptions()
     options.accept_insecure_certs = True
+    if mode == "ios":
+        options.set_capability("platformName", "iOS")
+        options.set_capability("safari:useSimulator", True)
+        options.set_capability("safari:deviceUDID", os.environ["IOS_SIM_UDID"])
     driver = webdriver.Safari(options=options)
 elif mode == "firefox":
     options = webdriver.FirefoxOptions()
@@ -36,7 +40,22 @@ try:
             break
         if not opened and (work / "second-tab").is_file():
             # A native new-tab command creates independent sessionStorage, without an opener clone.
-            driver.switch_to.new_window("tab")
+            try:
+                driver.switch_to.new_window("tab")
+            except Exception:
+                # Some Safari configurations create a target browsing context through a user tap.
+                driver.execute_script("const a=document.createElement('a');a.id='new-probe-tab';a.href=arguments[0];a.target='_blank';a.rel='noopener';a.textContent='Open second attempt';document.body.prepend(a);", (work / "second-tab").read_text())
+                driver.find_element("id","new-probe-tab").click()
+                for attempt in range(15):
+                    other = [h for h in driver.window_handles if h != original]
+                    if other:
+                        driver.switch_to.window(other[-1])
+                        break
+                    time.sleep(1)
+                else:
+                    raise RuntimeError("Safari did not create a second tab")
+                opened = True
+                continue
             driver.get((work / "second-tab").read_text())
             opened = True
         if opened and not resumed and (work / "resume-tab").is_file():

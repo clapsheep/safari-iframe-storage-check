@@ -78,7 +78,7 @@ async function main() {
     const { proof, ...withoutProof } = data;
     await tryIncomplete("same-origin", withoutProof);
   }
-  if (page.name === "left") await request("/gate/" + page.id);
+  if (page.name === "left") await request("/gate/" + page.id, { tab });
   const { sid } = await request("/confirm/" + page.id, data);
   const done = await request("/finish/" + page.id);
   const resource = "/api/sample";

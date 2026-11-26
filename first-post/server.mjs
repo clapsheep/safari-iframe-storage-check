@@ -112,7 +112,9 @@ const server = https.createServer({
     }
     const a = attempts.get(arg), r = a && rows.get(a.name);
     if (host !== zone || !a) return send(res, 404, "text/plain", "Unknown path");
-    if (op === "gate" && a.name === "left" && req.method === "GET") {
+    if (op === "gate" && a.name === "left" && req.method === "POST" && req.headers.origin === otherOrigin) {
+      const meta = JSON.parse(await body(req));
+      r.tab = meta.tab;
       fs.writeFileSync(path.join(work, "second-tab"), start("right"));
       console.log("First concurrent tab ready, opening another tab");
       releaseGate = () => json(res, { ready: true });
