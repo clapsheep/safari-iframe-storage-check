@@ -10,7 +10,7 @@ const source = "login.example.test", zone = "loginba.example.test";
 const client = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "client.js"));
 const attempts = new Map(), rows = new Map();
 const nonce = () => randomBytes(32).toString("base64url");
-const session = nonce(), sessionName = "__Host-fixture-session";
+const sessions = new Map();
 let original, origin, otherOrigin, releaseGate;
 const digest = buf => createHash("sha256").update(buf).digest("hex");
 const start = name => origin + "/start/" + name;
@@ -48,11 +48,12 @@ function summarize(incomplete = false) {
   const browserChecks = checks.length === 4 && checks.every(r =>
     r.formPost && r.topLevel && r.secureContext && r.pendingHidden && r.pendingReturned &&
     r.proofMatched && r.challengeMatched && r.signatureVerified && r.originalKeyVerified &&
-    r.nonextractable && r.created === (r.name === "new") && r.sessionReturned && r.pendingCleared &&
+    r.nonextractable && r.created === (r.name === "new") && r.pendingCleared && r.sidIssued &&
+    r.signedGetVerified && r.signedGetCookieAbsent && r.finalSessionCookieAbsent &&
     r.siblingCookieAbsent && !r.error
   );
   const pass = branded && browserChecks && tabsDistinct && right?.bothPendingCookies === true &&
-    left?.twoAttemptsOverlapped === true;
+    left?.twoAttemptsOverlapped === true && rows.get("new")?.missingProofRejected && rows.get("new")?.missingCookieRejected;
   const output = {
     runtime, at: new Date().toISOString(), outcome: pass ? "pass" : (incomplete ? "incomplete" : "failed"),
     userAgent: ua, branded, tabsDistinct, twoAttemptsOverlapped: Boolean(left?.twoAttemptsOverlapped),
@@ -87,6 +88,28 @@ const server = https.createServer({
       summarize(true);
       return page(res, { run, name: arg, id, proof, challenge, cookieName }, { "Set-Cookie": cookie(cookieName,value,180) });
     }
+    if (host === zone && req.url === "/api/sample" && req.method === "GET") {
+      const sid = req.headers["x-fixture-sid"], iat = req.headers["x-fixture-iat"];
+      const session = sessions.get(sid);
+      if (!session || !iat || !req.headers["x-fixture-signature"]) return send(res,403,"text/plain","Invalid signed GET");
+      const record = rows.get(session.name);
+      const message = ["request", sid, iat, req.url].join("\n");
+      record.signedGetCookieAbsent = req.headers.cookie === undefined;
+      record.signedGetVerified = /^\d{10}$/.test(iat) && Math.abs(Date.now()/1000 - Number(iat)) < 120 &&
+        verify("sha256", Buffer.from(message), { key: original.key, dsaEncoding: "ieee-p1363" },
+          Buffer.from(req.headers["x-fixture-signature"],"base64"));
+      if (!record.signedGetVerified || !record.signedGetCookieAbsent) {
+        summarize(true); return send(res,403,"text/plain","Invalid signed GET");
+      }
+      console.log("Verified regular GET with original key and no Cookie header:", session.name);
+      if (session.name === "right" && releaseGate) {
+        fs.writeFileSync(path.join(work, "resume-tab"), "ready");
+        releaseGate(); releaseGate = undefined;
+      }
+      summarize(true);
+      if (paths.every(n => rows.get(n)?.signedGetVerified)) summarize();
+      return json(res, { ok: true });
+    }
     const a = attempts.get(arg), r = a && rows.get(a.name);
     if (host !== zone || !a) return send(res, 404, "text/plain", "Unknown path");
     if (op === "gate" && a.name === "left" && req.method === "GET") {
@@ -97,6 +120,11 @@ const server = https.createServer({
     }
     if (op === "confirm" && req.method === "POST" && req.headers.origin === otherOrigin && !a.used) {
       const data = JSON.parse(await body(req));
+      if (cookies[a.cookieName] !== a.value || data.proof !== a.proof) {
+        if (a.name === "new" && !req.headers.cookie && data.proof === a.proof) r.missingCookieRejected = true;
+        if (a.name === "new" && cookies[a.cookieName] === a.value && data.proof === undefined) r.missingProofRejected = true;
+        return send(res, 403, "text/plain", "Pending evidence is required");
+      }
       r.pendingReturned = cookies[a.cookieName] === a.value;
       r.proofMatched = data.proof === a.proof;
       r.challengeMatched = data.challenge === a.challenge;
@@ -121,19 +149,17 @@ const server = https.createServer({
       }
       a.used = true;
       console.log("Server verified signature and per-attempt cookie/proof:", a.name);
-      return json(res, { ok: true }, { "Set-Cookie": [cookie(a.cookieName,"",0),cookie(sessionName,session,300)] });
+      const sid = randomUUID();
+      sessions.set(sid, { name: a.name });
+      r.sidIssued = true;
+      return json(res, { sid }, { "Set-Cookie": cookie(a.cookieName,"",0) });
     }
     if (op === "finish" && req.method === "GET" && a.used) {
-      r.sessionReturned = cookies[sessionName] === session;
       r.pendingCleared = !(a.cookieName in cookies);
+      r.finalSessionCookieAbsent = !Object.keys(cookies).some(name => !name.startsWith("__Host-fixture-pending-"));
       console.log("Completed:", a.name);
       summarize(true);
-      if (a.name === "right" && releaseGate) {
-        fs.writeFileSync(path.join(work, "resume-tab"), "ready");
-        releaseGate(); releaseGate = undefined;
-      }
       const next = { new: "relogin", relogin: "left" }[a.name];
-      if (paths.every(n => rows.get(n)?.pendingCleared !== undefined)) summarize();
       return json(res, { next: next ? start(next) : null });
     }
     if (op === "error" && req.method === "POST") {

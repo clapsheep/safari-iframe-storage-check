@@ -67,9 +67,29 @@ async function main() {
     secureContext: isSecureContext, pendingHidden: !document.cookie.split(";").some(part => part.trim().startsWith(page.cookieName + "=")),
     tab, agent: navigator.userAgent
   };
+  if (page.name === "new") {
+    const tryIncomplete = async (credentials, payload) => {
+      const response = await fetch("/confirm/" + page.id, {
+        method: "POST", credentials, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
+      });
+      if (response.status !== 403) throw new Error("Incomplete pending evidence accepted");
+    };
+    await tryIncomplete("omit", data);
+    const { proof, ...withoutProof } = data;
+    await tryIncomplete("same-origin", withoutProof);
+  }
   if (page.name === "left") await request("/gate/" + page.id);
-  await request("/confirm/" + page.id, data);
+  const { sid } = await request("/confirm/" + page.id, data);
   const done = await request("/finish/" + page.id);
+  const resource = "/api/sample";
+  const iat = String(Math.floor(Date.now() / 1000));
+  const message = ["request", sid, iat, resource].join("\n");
+  const { pair: reloadedPair } = await getPair();
+  const signature = await crypto.subtle.sign(alg, reloadedPair.privateKey, bytes(message));
+  const api = await fetch(resource, { credentials: "omit", headers: {
+    "X-Fixture-Sid": sid, "X-Fixture-Iat": iat, "X-Fixture-Signature": encode(signature)
+  } });
+  if (!api.ok) throw new Error("Cookie-free signed GET failed");
   statusElement.textContent = "Completed " + page.name;
   if (done.next) location.replace(done.next);
 }
