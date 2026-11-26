@@ -16,17 +16,13 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/safari-key.XXXXXX")
 marker="safari-key-probe-$(uuidgen)"
 sim=""
 pid=""
-ca_hash=""
+
 cleanup() {
   set +e
   if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null; fi
   if [[ -n "$sim" ]]; then
     xcrun simctl shutdown "$sim" >/dev/null 2>&1
     xcrun simctl delete "$sim" >/dev/null 2>&1
-  fi
-  if [[ -n "$ca_hash" ]]; then
-    sudo -n security remove-trusted-cert -d "$work/ca.pem" >/dev/null 2>&1
-    sudo -n security delete-certificate -Z "$ca_hash" /Library/Keychains/System.keychain >/dev/null 2>&1
   fi
   sudo -n sed -i '' "/# $marker\$/d" /etc/hosts
   sudo -n dscacheutil -flushcache
@@ -36,8 +32,6 @@ trap cleanup EXIT
 printf '\n127.0.0.1 example.test login.example.test loginba.example.test # %s\n' "$marker" | sudo -n tee -a /etc/hosts >/dev/null
 sudo -n dscacheutil -flushcache
 bash "$here/make-certs.sh" "$work"
-ca_hash=$(openssl x509 -in "$work/ca.pem" -fingerprint -sha1 -noout | cut -d= -f2 | tr -d ':')
-sudo -n security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$work/ca.pem"
 node "$here/server.mjs" "$mode" "$work" "$report" > "$work/server.log" 2>&1 &
 pid=$!
 for ((i=0; i<30; i++)); do
@@ -55,10 +49,13 @@ if [[ "$mode" == ios ]]; then
   sim=$(xcrun simctl create "$marker" "$device_type" "$runtime")
   xcrun simctl boot "$sim"
   xcrun simctl bootstatus "$sim" -b
+  echo "Trusting the test root on the disposable iPhone simulator"
   xcrun simctl keychain "$sim" add-root-cert "$work/ca.der"
   xcrun simctl openurl "$sim" "$url"
 else
-  open -a Safari "$url"
+  echo "Opening the HTTPS fixture with Apple's SafariDriver"
+  sudo -n /usr/bin/safaridriver --enable
+  python3 "$here/native-driver.py" "$url" "$report"
 fi
 for ((i=0; i<150; i++)); do
   if [[ -f "$report" ]]; then
