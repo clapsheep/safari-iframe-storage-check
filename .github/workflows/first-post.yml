@@ -1,0 +1,34 @@
+name: First POST browser compatibility
+on:
+  push:
+    branches: [compat-first-post]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: First POST on ${{ matrix.mode }}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {mode: macos, image: macos-15}
+          - {mode: ios, image: macos-15}
+          - {mode: chrome, image: ubuntu-latest}
+          - {mode: firefox, image: ubuntu-latest}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check top-level POST, key persistence, and independent sign-in attempts
+        env:
+          MODE: ${{ matrix.mode }}
+        run: bash first-post/run.sh "$MODE" "$RUNNER_TEMP/first-post-$MODE.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: first-post-${{ matrix.mode }}
+          path: ${{ runner.temp }}/first-post-*.json*
+          if-no-files-found: ignore
