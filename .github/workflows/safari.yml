@@ -6,16 +6,43 @@ on:
 permissions:
   contents: read
 jobs:
-  safari:
+  test:
+    name: Safari on ${{ matrix.runtime }}
     runs-on: macos-15
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [macos, ios]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Identify the Apple runtime
+      - name: Measure storage and verify signatures
+        env:
+          PROBE_RUNTIME: ${{ matrix.runtime }}
+        run: bash run-mac.sh "$PROBE_RUNTIME" "$RUNNER_TEMP/$PROBE_RUNTIME-result.json"
+      - name: Publish measurement summary
+        if: always()
+        env:
+          PROBE_RUNTIME: ${{ matrix.runtime }}
         run: |
-          sw_vers
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Safari.app/Contents/Info.plist
-          xcodebuild -version
-          xcrun simctl list devices available
+          node --input-type=module <<'JS'
+          import fs from "node:fs";
+          const runtime = process.env.PROBE_RUNTIME;
+          const file = process.env.RUNNER_TEMP + "/" + runtime + "-result.json";
+          let summary = "### " + (runtime === "macos" ? "macOS Safari" : "iPhone Simulator Safari") + "\n\n";
+          if (fs.existsSync(file)) {
+            const r = JSON.parse(fs.readFileSync(file, "utf8"));
+            summary += "**" + r.outcome + "**\n\n" + r.rows[0].userAgent + "\n\n";
+            summary += "| Top-level host | Original key found | Signed | Verified by original public key |\n|---|---|---|---|\n";
+            for (const row of r.rows) summary += "| " + row.stage + " " + new URL(row.topOrigin).hostname + " | " + row.found + " | " + row.signed + " | " + (r.rows[2].originalVerified?.[row.stage] ?? "n/a") + " |\n";
+          } else summary += "No measurement completed on this runner.\n";
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: safari-${{ matrix.runtime }}-measurement
+          path: ${{ runner.temp }}/${{ matrix.runtime }}-result.json
+          if-no-files-found: ignore
